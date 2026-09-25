@@ -606,6 +606,139 @@ _GYRO = MachineProfile(
 )
 
 
+# ── 3.9 6-axis Industrial Robot (2026-09-25) ─────────────────────────────
+# Grounded in real PdM literature (see references in the plan discussion).
+# Failure-mode ranking that shapes this profile:
+#   1. Joint failures — harmonic-drive gear-tooth wear, gear backlash,
+#      flexspline breakage (highest-frequency mechanical failure in
+#      multi-axis robots — arxiv 2402.02980; PHM Society harmonic-drive
+#      overview).
+#   2. Servo motor bearing faults (~40% of servo failures — rbtx.com).
+#   3. Grease breakdown in reducers (3k–10k hr cycle) → gearbox temp.
+#   4. Payload overload — vibration + current + temp all rise together.
+#
+# Sensor placement mirrors the standard reference approach: tri-axial
+# accelerometer at the wrist (end-effector, captures cumulative arm
+# vibration) + tri-axial at the shoulder joint housing (biggest gearbox,
+# earliest fault signature) + servo current on joint 2 (FANUC ZDT's
+# "torque curves on specific axes" predictor), plus gearbox temp
+# (grease breakdown) and per-cycle time (backlash / servo drift).
+
+_ROBOT_6AXIS_SENSORS = [
+    # End-effector tri-axial accelerometer — captures cumulative
+    # vibration from every joint downstream of the wrist.
+    SensorDef('wrist_accel', 'mm_s2', 100.0, channels=['x', 'y', 'z']),
+    # Shoulder-joint (joint 2) housing tri-axial — largest gearbox and
+    # highest torque, so bearing/gear-tooth faults show up here first.
+    SensorDef('joint2_accel', 'mm_s2', 100.0, channels=['x', 'y', 'z']),
+    # Joint 2 servo current — MCSA + FANUC-ZDT-style torque-curve source.
+    SensorDef('joint2_current', 'a', 10.0),
+    # Joint 2 gearbox housing temperature — grease breakdown detector.
+    SensorDef('joint2_temp', 'celsius', 1.0),
+    # Per-cycle path duration — indirect signal for backlash increase
+    # and servo control-loop degradation (both stretch cycle time).
+    SensorDef('cycle_time', 'ms', 0.5),
+]
+
+_ROBOT_6AXIS = MachineProfile(
+    id='robot_6axis',
+    display_name='6-axis Industrial Robot',
+    icon='mdi-robot-industrial',
+    description=(
+        'Articulated arm — tri-axial accel on wrist + shoulder joint '
+        'housing, servo current, gearbox temp, per-cycle time. Detects '
+        'harmonic-drive wear, bearing faults, and payload overload.'
+    ),
+    sensors=_ROBOT_6AXIS_SENSORS,
+    default_state='running',
+    states={
+        # ── Off ── controller powered down.
+        'off': StateParams(per_sensor={
+            'wrist_accel.x':   _n(0.0, 0.02),
+            'wrist_accel.y':   _n(0.0, 0.02),
+            'wrist_accel.z':   _n(0.0, 0.02),
+            'joint2_accel.x':  _n(0.0, 0.02),
+            'joint2_accel.y':  _n(0.0, 0.02),
+            'joint2_accel.z':  _n(0.0, 0.02),
+            'joint2_current':  _n(0.3, 0.05),   # holding-torque idle
+            'joint2_temp':     _n(22.0, 0.5),   # ambient
+            'cycle_time':      _n(0.0, 0.0),    # no motion
+        }),
+        # ── Running (default) ── normal payload, healthy joints.
+        # Cyclic torque pattern in current (12 s cycle) is the operator's
+        # "healthy fingerprint" — sinusoidal amp = 1.5 A.
+        'running': StateParams(per_sensor={
+            'wrist_accel.x':   _n(0.8, 0.15),
+            'wrist_accel.y':   _n(0.8, 0.15),
+            'wrist_accel.z':   _n(1.0, 0.2),
+            'joint2_accel.x':  _n(1.2, 0.2),
+            'joint2_accel.y':  _n(1.2, 0.2),
+            'joint2_accel.z':  _n(1.5, 0.25),
+            'joint2_current':  _s(6.0, 0.5, 1.5, 12.0),
+            'joint2_temp':     _n(45.0, 2.0),
+            'cycle_time':      _n(3000.0, 40.0),  # 3.0 s per cycle
+        }),
+        # ── Bearing wear ── developed servo-motor bearing fault on
+        # joint 2. Envelope-spectrum tone at BPFO shows as elevated
+        # vibration mean + noise; current gains a slight ripple from
+        # torque-modulation as the bearing races meet the defect.
+        'bearing_wear': StateParams(per_sensor={
+            'wrist_accel.x':   _n(2.5, 0.5),
+            'wrist_accel.y':   _n(2.5, 0.5),
+            'wrist_accel.z':   _n(3.0, 0.6),
+            # Joint 2 is the source — much stronger signature here.
+            'joint2_accel.x':  _s(5.5, 0.9, 2.0, 0.15),  # ~6.7 Hz BPFO tone
+            'joint2_accel.y':  _s(5.5, 0.9, 2.0, 0.15),
+            'joint2_accel.z':  _s(6.5, 1.0, 2.5, 0.15),
+            'joint2_current':  _s(6.8, 0.7, 1.8, 12.0),   # slight ripple
+            'joint2_temp':     _n(50.0, 2.5),             # small rise
+            'cycle_time':      _n(3020.0, 45.0),          # marginal
+        }),
+        # ── Harmonic-drive wear ── flexspline gear-tooth wear on joint 2.
+        # Vibration is spikier (higher std → higher kurtosis surrogate);
+        # current picks up a gear-mesh frequency component. Temperature
+        # climbs faster because grease film breaks down at the wear site.
+        'harmonic_drive_wear': StateParams(per_sensor={
+            'wrist_accel.x':   _n(3.5, 1.2),
+            'wrist_accel.y':   _n(3.5, 1.2),
+            'wrist_accel.z':   _n(4.0, 1.4),
+            'joint2_accel.x':  _s(7.5, 2.0, 3.5, 0.05),   # 20 Hz gearmesh
+            'joint2_accel.y':  _s(7.5, 2.0, 3.5, 0.05),
+            'joint2_accel.z':  _s(9.0, 2.4, 4.0, 0.05),
+            'joint2_current':  _s(7.2, 0.9, 2.5, 12.0),
+            'joint2_temp':     _n(62.0, 3.0),             # climbing
+            'cycle_time':      _n(3050.0, 60.0),          # small stretch
+        }),
+        # ── Overload ── payload above rated. Current jumps ~40%, all
+        # vibration and temp rise together, cycle time stretches as the
+        # servo loop struggles to keep path.
+        'overload': StateParams(per_sensor={
+            'wrist_accel.x':   _n(3.0, 0.6),
+            'wrist_accel.y':   _n(3.0, 0.6),
+            'wrist_accel.z':   _n(3.5, 0.7),
+            'joint2_accel.x':  _n(4.5, 0.8),
+            'joint2_accel.y':  _n(4.5, 0.8),
+            'joint2_accel.z':  _n(5.2, 0.9),
+            'joint2_current':  _s(8.5, 0.8, 2.5, 12.0),   # +40% mean
+            'joint2_temp':     _n(72.0, 3.5),
+            'cycle_time':      _n(3200.0, 80.0),          # +200ms stretch
+        }),
+        # ── Chaos ── overlaid poison-message injection on running signals.
+        'chaos': StateParams(per_sensor={
+            'wrist_accel.x':   _n(0.8, 0.15),
+            'wrist_accel.y':   _n(0.8, 0.15),
+            'wrist_accel.z':   _n(1.0, 0.2),
+            'joint2_accel.x':  _n(1.2, 0.2),
+            'joint2_accel.y':  _n(1.2, 0.2),
+            'joint2_accel.z':  _n(1.5, 0.25),
+            'joint2_current':  _s(6.0, 0.5, 1.5, 12.0),
+            'joint2_temp':     _n(45.0, 2.0),
+            'cycle_time':      _n(3000.0, 40.0),
+        }),
+    },
+)
+
+
 # ── Registry ─────────────────────────────────────────────────────────────
 
 _PROFILES: Dict[str, MachineProfile] = {
@@ -618,6 +751,7 @@ _PROFILES: Dict[str, MachineProfile] = {
         _CHILLER,
         _ACCEL,
         _GYRO,
+        _ROBOT_6AXIS,
     ]
 }
 
