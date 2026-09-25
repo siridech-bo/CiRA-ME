@@ -72,3 +72,10 @@ datasets/
 shared/
 
 pipeline-config.jsx
+
+# Internal operational runbooks — infra topology, tunnel IDs, SSH creds.
+# This repo is PUBLIC: these must stay LOCAL ONLY and never be committed.
+# (Deploy/Cloudflare/load-test docs for .103/.200/me.cira-core.com.)
+docs/DEPLOY-*.md
+docs/CLOUDFLARE-*.md
+docs/LOAD-TEST-*.md
