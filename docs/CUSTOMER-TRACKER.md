@@ -65,6 +65,42 @@ per-machine vs cross-machine model split.
 
 ---
 
+## DONE — 2026-12-25
+
+### F9. Latest ML models + class-imbalance tool
+**Status:** ✅ Done + verified end-to-end (in-container train/predict/ONNX/edge-script) | **Effort:** ~1 day
+**Type:** feature | **Requested:** 2026-12-25 | **Branch:** `feature/latest-ml-models-imbalance-tool` | **SHA:** 5a73f04
+
+Customer asked for (1) newer/stronger ML models including a "Deep Learning
+MLP", and (2) a class-imbalance management tool.
+
+**Models added (classification):** `xgb` (XGBoost), `lgbm` (LightGBM), `hgb`
+(HistGradientBoosting), and `mlp_dl` (Deep Neural Network — configurable
+multi-layer MLP: Adam, L2 `alpha`, early stopping, editable hidden layers
+e.g. `128,64,32`). All train → metrics → **client-side ONNX** → edge deploy.
+XGBoost 3.x rejects string labels, so it uses the existing `label_inverse_map`
+convention (encode for fit; decode in train metrics, in-process `predict()`,
+and both edge inference scripts). `xgboost`/`lightgbm` added to the edge image
+deps; `MLPClassifier` + `HistGradientBoostingClassifier` added to the skl2onnx
+dispatch.
+
+**Imbalance tool (classification):** `none / class_weight / SMOTE /
+over-sample / under-sample`, applied to the **training split only** (test set
+untouched → honest metrics). `class_weight` → constructor arg where supported,
+`sample_weight` for gb/nb/xgb/hgb, auto-fallback to over-sampling for
+knn/mlp. Adds **Balanced Accuracy** + **Macro-F1** (metric cards + comparison
+table) and a per-run imbalance summary (ratio before→after). New dep
+`imbalanced-learn` in `requirements.txt` — flows through the cu128 customer
+build, **no `.103` fork**.
+
+**Not done / follow-ups:** PyTorch GPU MLP deferred (sklearn deep MLP covers it
+for now — torch is deliberately out-of-process, no client ONNX, bespoke edge
+deploy). Regression diagnostics left as-is. **On-prem:** `deployment/` kit
+tarballs must be re-cut (then `bash release-check.sh`) to hand these models to
+on-prem installs. Dev-box only; not yet deployed to `.103`/`.200`.
+
+---
+
 ## DONE — this round (July 2026)
 
 Ordered newest first. Every SHA is on the `master` branch.
