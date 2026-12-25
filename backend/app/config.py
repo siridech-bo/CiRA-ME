@@ -74,16 +74,35 @@ ANOMALY_ALGORITHMS = {
     'deep_svdd': {'name': 'Deep SVDD', 'class': 'DeepSVDD'},
 }
 
-# Classification algorithms (Scikit-learn)
+# Classification algorithms (Scikit-learn + XGBoost + LightGBM)
 CLASSIFICATION_ALGORITHMS = {
     'rf': {'name': 'Random Forest', 'class': 'RandomForestClassifier'},
+    'xgb': {'name': 'XGBoost', 'class': 'XGBClassifier', 'package': 'xgboost'},
+    'lgbm': {'name': 'LightGBM', 'class': 'LGBMClassifier', 'package': 'lightgbm'},
+    'hgb': {'name': 'Histogram Gradient Boosting', 'class': 'HistGradientBoostingClassifier'},
     'gb': {'name': 'Gradient Boosting', 'class': 'GradientBoostingClassifier'},
     'svm': {'name': 'Support Vector Machine', 'class': 'SVC'},
     'mlp': {'name': 'Multi-Layer Perceptron', 'class': 'MLPClassifier'},
+    'mlp_dl': {'name': 'Deep Neural Network (MLP)', 'class': 'MLPClassifier'},
     'knn': {'name': 'K-Nearest Neighbors', 'class': 'KNeighborsClassifier'},
     'dt': {'name': 'Decision Tree', 'class': 'DecisionTreeClassifier'},
     'nb': {'name': 'Naive Bayes', 'class': 'GaussianNB'},
     'lr': {'name': 'Logistic Regression', 'class': 'LogisticRegression'},
+}
+
+# Supervised-classification imbalance-mitigation strategies (exposed in the
+# training UI). 'class_weight' needs no extra dependency; the resampling
+# strategies require imbalanced-learn (imblearn) — see requirements.txt.
+IMBALANCE_STRATEGIES = {
+    'none': {'name': 'None', 'description': 'Train on the data as-is'},
+    'class_weight': {'name': 'Class weighting (balanced)',
+                     'description': 'Weight classes inversely to frequency — no resampling, no new data'},
+    'smote': {'name': 'SMOTE (synthetic over-sample)',
+              'description': 'Synthesize new minority-class samples by interpolation'},
+    'oversample': {'name': 'Random over-sample',
+                   'description': 'Duplicate minority-class samples until balanced'},
+    'undersample': {'name': 'Random under-sample',
+                    'description': 'Drop majority-class samples until balanced'},
 }
 
 # Regression algorithms (Scikit-learn + XGBoost + LightGBM)

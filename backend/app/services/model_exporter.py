@@ -200,15 +200,22 @@ def _classify_model(model: Any) -> Optional[str]:
         from sklearn.ensemble import (
             RandomForestClassifier, RandomForestRegressor,
             GradientBoostingClassifier, GradientBoostingRegressor,
+            HistGradientBoostingClassifier, HistGradientBoostingRegressor,
         )
         from sklearn.linear_model import LogisticRegression, LinearRegression
         from sklearn.svm import SVC, SVR
         from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+        from sklearn.neural_network import MLPClassifier, MLPRegressor
     except Exception:
         return None
 
+    if isinstance(model, (MLPClassifier, MLPRegressor)):
+        return 'sklearn_mlp'
+
     if isinstance(model, (RandomForestClassifier, RandomForestRegressor)):
         return 'sklearn_rf'
+    if isinstance(model, (HistGradientBoostingClassifier, HistGradientBoostingRegressor)):
+        return 'sklearn_hgb'
     if isinstance(model, (GradientBoostingClassifier, GradientBoostingRegressor)):
         return 'sklearn_gb'
     if isinstance(model, LogisticRegression):
@@ -245,8 +252,8 @@ def _parity_kind_for(model: Any, model_type: str) -> str:
 def _convert(model: Any, model_type: str, feature_shape: int):
     """Return (onnx.ModelProto, opset_int) or (None, None) on unsupported."""
     if model_type in (
-        'sklearn_rf', 'sklearn_gb', 'sklearn_logreg',
-        'sklearn_linreg', 'sklearn_svm', 'sklearn_knn',
+        'sklearn_rf', 'sklearn_gb', 'sklearn_hgb', 'sklearn_logreg',
+        'sklearn_linreg', 'sklearn_svm', 'sklearn_knn', 'sklearn_mlp',
     ):
         return _convert_sklearn(model, feature_shape)
     if model_type == 'xgboost':

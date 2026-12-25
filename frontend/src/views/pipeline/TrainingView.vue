@@ -490,6 +490,61 @@
                 :max="50"
               />
 
+              <!-- Deep MLP architecture (shown when an MLP classifier is selected) -->
+              <template v-if="clsNeedsMlpParams">
+                <v-text-field
+                  v-model="mlHyperparameters.hidden_layers"
+                  label="Hidden Layers"
+                  hint="Comma-separated layer widths, e.g. 128,64,32"
+                  persistent-hint
+                  prepend-inner-icon="mdi-layers-triple"
+                  class="mb-2"
+                />
+                <v-text-field
+                  v-model.number="mlHyperparameters.alpha"
+                  label="L2 Regularization (alpha)"
+                  type="number"
+                  :min="0"
+                  :step="0.0001"
+                  hint="Higher = more regularization (reduces overfitting)"
+                />
+                <v-switch
+                  v-model="mlHyperparameters.early_stopping"
+                  label="Early stopping"
+                  color="primary"
+                  density="compact"
+                  hide-details
+                  class="mb-2"
+                />
+              </template>
+
+              <!-- Class-imbalance mitigation -->
+              <v-select
+                v-model="mlHyperparameters.imbalance_strategy"
+                :items="imbalanceStrategies"
+                item-title="title"
+                item-value="value"
+                label="Class Imbalance Handling"
+                density="comfortable"
+                class="mt-1"
+                prepend-inner-icon="mdi-scale-balance"
+              >
+                <template #item="{ props, item }">
+                  <v-list-item v-bind="props" :subtitle="item.raw.subtitle" />
+                </template>
+              </v-select>
+              <v-alert
+                v-if="mlHyperparameters.imbalance_strategy !== 'none'"
+                type="info"
+                variant="tonal"
+                density="compact"
+                class="mb-4"
+              >
+                Applied to the <strong>training split only</strong> — the test set is
+                left untouched so metrics stay honest. Watch
+                <strong>Balanced Accuracy</strong> and <strong>Macro-F1</strong> in the results.
+              </v-alert>
+
               <div class="mb-4">
                 <div class="d-flex justify-space-between mb-2">
                   <span class="text-body-2">Test Split</span>
@@ -1894,6 +1949,28 @@
             </div>
           </v-card>
         </v-col>
+        <v-col cols="6" md="2" v-if="trainingResult.metrics.balanced_accuracy !== undefined">
+          <v-card variant="tonal" class="pa-3 text-center">
+            <div class="text-caption text-medium-emphasis d-flex align-center justify-center">
+              Balanced Acc.
+              <v-icon size="x-small" class="ml-1" title="Average per-class recall — the honest accuracy on imbalanced data">mdi-information-outline</v-icon>
+            </div>
+            <div class="text-h6 text-success">
+              {{ ((trainingResult.metrics.balanced_accuracy || 0) * 100).toFixed(1) }}%
+            </div>
+          </v-card>
+        </v-col>
+        <v-col cols="6" md="2" v-if="trainingResult.metrics.f1_macro !== undefined">
+          <v-card variant="tonal" class="pa-3 text-center">
+            <div class="text-caption text-medium-emphasis d-flex align-center justify-center">
+              Macro-F1
+              <v-icon size="x-small" class="ml-1" title="Unweighted mean F1 across classes — treats every class equally">mdi-information-outline</v-icon>
+            </div>
+            <div class="text-h6 text-info">
+              {{ ((trainingResult.metrics.f1_macro || 0) * 100).toFixed(1) }}%
+            </div>
+          </v-card>
+        </v-col>
         <v-col cols="6" md="2" v-if="trainingResult.metrics.roc_auc">
           <v-card variant="tonal" class="pa-3 text-center">
             <div class="text-caption text-medium-emphasis">ROC-AUC</div>
@@ -1909,6 +1986,32 @@
               {{ ((trainingResult.metrics.specificity || 0) * 100).toFixed(1) }}%
             </div>
           </v-card>
+        </v-col>
+      </v-row>
+
+      <!-- Class-imbalance summary (shown when a strategy was applied) -->
+      <v-row
+        v-if="pipelineStore.mode !== 'regression' && trainingResult.metrics.imbalance && trainingResult.metrics.imbalance.strategy !== 'none'"
+        dense
+        class="mt-1"
+      >
+        <v-col cols="12">
+          <v-alert type="info" variant="tonal" density="compact">
+            <div class="d-flex align-center flex-wrap gap-2">
+              <v-icon size="small">mdi-scale-balance</v-icon>
+              <strong>Imbalance handling:</strong>
+              <v-chip size="x-small" color="primary" variant="flat">
+                {{ trainingResult.metrics.imbalance.strategy }}
+              </v-chip>
+              <span class="text-caption">
+                ratio {{ trainingResult.metrics.imbalance.imbalance_ratio_before }}×
+                → {{ trainingResult.metrics.imbalance.imbalance_ratio_after }}×
+              </span>
+            </div>
+            <div v-if="trainingResult.metrics.imbalance.note" class="text-caption mt-1">
+              {{ trainingResult.metrics.imbalance.note }}
+            </div>
+          </v-alert>
         </v-col>
       </v-row>
 
@@ -2465,7 +2568,24 @@ const mlHyperparameters = reactive({
   svr_kernel: 'rbf',
   svr_C: 1.0,
   svr_epsilon: 0.1,
+  // Class-imbalance mitigation (classification only). Sent through to the
+  // backend inside the hyperparameters dict; ignored for anomaly/regression.
+  imbalance_strategy: 'none',
+  // Deep MLP architecture (used by 'mlp' / 'mlp_dl'). Comma-separated layer
+  // widths; backend coerces to a tuple.
+  hidden_layers: '128,64,32',
+  alpha: 0.0001,
+  early_stopping: true,
 })
+
+// Class-imbalance strategy options shown in the classification UI.
+const imbalanceStrategies = [
+  { value: 'none', title: 'None', subtitle: 'Train on the data as-is' },
+  { value: 'class_weight', title: 'Class weighting (balanced)', subtitle: 'Weight classes inversely to frequency — no resampling' },
+  { value: 'smote', title: 'SMOTE (synthetic over-sample)', subtitle: 'Interpolate new minority-class samples' },
+  { value: 'oversample', title: 'Random over-sample', subtitle: 'Duplicate minority samples until balanced' },
+  { value: 'undersample', title: 'Random under-sample', subtitle: 'Drop majority samples until balanced' },
+]
 
 // Context-aware hyperparameter visibility for regression
 const ENSEMBLE_ALGOS = ['rf_reg', 'xgb_reg', 'lgbm_reg']
@@ -2482,6 +2602,10 @@ const regNeedsNeighbors = computed(() =>
 )
 const regNeedsSvrParams = computed(() =>
   selectedAlgorithms.value.includes('svr')
+)
+// Show MLP architecture controls when an MLP classifier is selected.
+const clsNeedsMlpParams = computed(() =>
+  selectedAlgorithms.value.some(a => a === 'mlp' || a === 'mlp_dl')
 )
 
 // TimesNet state
@@ -2531,9 +2655,13 @@ const anomalyAlgorithms = [
 
 const classificationAlgorithms = [
   { id: 'rf', name: 'Random Forest', description: 'Ensemble of decision trees', recommended: true },
+  { id: 'xgb', name: 'XGBoost', description: 'Regularized gradient boosting — strong on tabular data', recommended: true },
+  { id: 'lgbm', name: 'LightGBM', description: 'Fast histogram-based gradient boosting' },
+  { id: 'hgb', name: 'Histogram Gradient Boosting', description: 'Native sklearn boosting, handles NaNs', noOnnx: false },
   { id: 'gb', name: 'Gradient Boosting', description: 'Sequential ensemble method' },
   { id: 'svm', name: 'Support Vector Machine', description: 'Margin-based classification' },
   { id: 'mlp', name: 'Multi-Layer Perceptron', description: 'Neural network classifier' },
+  { id: 'mlp_dl', name: 'Deep Neural Network (MLP)', description: 'Deeper multi-layer net — Adam, L2, early stopping', recommended: true },
   { id: 'knn', name: 'K-Nearest Neighbors', description: 'Instance-based learning' },
   { id: 'dt', name: 'Decision Tree', description: 'Single tree classifier' },
   { id: 'nb', name: 'Naive Bayes', description: 'Probabilistic classifier' },
@@ -2779,9 +2907,11 @@ const comparisonHeaders = computed(() => {
   }
   const cols = [
     { key: 'accuracy', label: 'Accuracy', format: (v: number) => (v * 100).toFixed(1) + '%' },
+    { key: 'balanced_accuracy', label: 'Bal. Acc.', format: (v: number) => (v * 100).toFixed(1) + '%' },
     { key: 'precision', label: 'Precision', format: (v: number) => (v * 100).toFixed(1) + '%' },
     { key: 'recall', label: 'Recall', format: (v: number) => (v * 100).toFixed(1) + '%' },
     { key: 'f1', label: 'F1 Score', format: (v: number) => (v * 100).toFixed(1) + '%' },
+    { key: 'f1_macro', label: 'Macro-F1', format: (v: number) => (v * 100).toFixed(1) + '%' },
     { key: 'roc_auc', label: 'ROC-AUC', format: (v: number) => v.toFixed(3) },
   ]
   if (trainingApproach.value === 'ti') cols.push(sizeCol)

@@ -237,9 +237,17 @@ CMD ["tail", "-f", "/dev/null"]
                 )
         else:
             pyod_algorithms = {'iforest', 'lof', 'ocsvm', 'hbos', 'knn', 'copod', 'ecod', 'suod'}
+            algo_l = algorithm.lower()
             base_pkgs = "numpy scipy pandas scikit-learn"
-            if algorithm.lower() in pyod_algorithms:
+            if algo_l in pyod_algorithms:
                 base_pkgs += " pyod"
+            # Gradient-boosting models pickle a native booster that must be
+            # importable on the target to unpickle (xgb/lgbm, classifier or
+            # regressor). Without these the remote `pickle.load` would fail.
+            if algo_l in ('xgb', 'xgb_reg'):
+                base_pkgs += " xgboost"
+            if algo_l in ('lgbm', 'lgbm_reg'):
+                base_pkgs += " lightgbm"
             pip_install = f"RUN pip install --no-cache-dir {base_pkgs}"
 
         return f'''FROM python:3.10-slim
@@ -1022,16 +1030,18 @@ def load_model(model_path):
     """Load the trained model and scaler."""
     with open(model_path, 'rb') as f:
         data = pickle.load(f)
-    return data['model'], data['scaler'], data.get('classes', [])
+    return (data['model'], data['scaler'], data.get('classes', []),
+            data.get('label_inverse_map'))
 
-def predict(model, scaler, features):
+def predict(model, scaler, features, label_inverse_map=None):
     """
     Make classification predictions.
 
     Args:
-        model: Trained scikit-learn classifier
+        model: Trained scikit-learn / gradient-boosting classifier
         scaler: StandardScaler for feature normalization
         features: numpy array of shape (n_samples, n_features)
+        label_inverse_map: optional {{int: label}} for integer-predicting models
 
     Returns:
         predictions: Class labels
@@ -1039,6 +1049,13 @@ def predict(model, scaler, features):
     """
     features_scaled = scaler.transform(features)
     predictions = model.predict(features_scaled)
+
+    if label_inverse_map:
+        inv = {{int(k): v for k, v in label_inverse_map.items()}}
+        try:
+            predictions = np.array([inv.get(int(p), p) for p in predictions])
+        except (ValueError, TypeError):
+            pass
 
     probabilities = None
     if hasattr(model, 'predict_proba'):
@@ -1055,7 +1072,7 @@ def main():
     data_path = sys.argv[2]
 
     # Load model
-    model, scaler, classes = load_model(model_path)
+    model, scaler, classes, label_inverse_map = load_model(model_path)
 
     # Load data (CSV format expected)
     import pandas as pd
@@ -1063,7 +1080,7 @@ def main():
     features = data.select_dtypes(include=[np.number]).values
 
     # Predict
-    predictions, probabilities = predict(model, scaler, features)
+    predictions, probabilities = predict(model, scaler, features, label_inverse_map)
 
     # Output results
     for i, pred in enumerate(predictions):
@@ -1428,13 +1445,22 @@ def extract_features(windows):
 def load_model(model_path):
     with open(model_path, "rb") as f:
         data = pickle.load(f)
-    return data["model"], data.get("scaler"), data.get("classes", [])
+    return (data["model"], data.get("scaler"), data.get("classes", []),
+            data.get("label_inverse_map"))
 
 
-def predict(model, scaler, features):
+def predict(model, scaler, features, label_inverse_map=None):
     if scaler is not None:
         features = scaler.transform(features)
     predictions = model.predict(features)
+    # Decode integer predictions to original labels (xgb and other
+    # integer-predicting models persist a label_inverse_map).
+    if label_inverse_map:
+        inv = {{int(k): v for k, v in label_inverse_map.items()}}
+        try:
+            predictions = np.array([inv.get(int(p), p) for p in predictions])
+        except (ValueError, TypeError):
+            pass
     probabilities = None
     if hasattr(model, "predict_proba"):
         try:
@@ -1470,8 +1496,8 @@ def main():
     print(f"      Extracted {{features.shape[1]}} features per window")
 
     print("[5/5] Predicting...")
-    model, scaler, classes = load_model(model_path)
-    predictions, probabilities = predict(model, scaler, features)
+    model, scaler, classes, label_inverse_map = load_model(model_path)
+    predictions, probabilities = predict(model, scaler, features, label_inverse_map)
 
     # Output results
     if MODE == "regression":
