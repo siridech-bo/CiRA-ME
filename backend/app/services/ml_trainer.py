@@ -13,7 +13,7 @@ from datetime import datetime
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import (
-    accuracy_score, precision_score, recall_score, f1_score,
+    accuracy_score, balanced_accuracy_score, precision_score, recall_score, f1_score,
     confusion_matrix, classification_report, roc_auc_score,
     roc_curve, auc, precision_recall_curve, average_precision_score,
     mean_squared_error, mean_absolute_error, r2_score,
@@ -152,22 +152,72 @@ class MLTrainer:
                 f"Try closing GPU-intensive applications and restart. Error: {e}"
             )
 
-    def _get_sklearn_model(self, algorithm: str, hyperparameters: Dict):
-        """Get Scikit-learn model instance."""
+    # Classifiers that take a `class_weight='balanced'` constructor argument.
+    _CLASS_WEIGHT_PARAM_ALGOS = {'rf', 'svm', 'dt', 'lr', 'lgbm'}
+    # Classifiers that don't accept class_weight but DO honour sample_weight at
+    # fit() time — we pass compute_sample_weight('balanced', y) for these.
+    _SAMPLE_WEIGHT_ALGOS = {'gb', 'nb', 'xgb', 'hgb'}
+    # Everything else (mlp, knn) supports neither; the balanced strategy falls
+    # back to random over-sampling for those (handled in train_classification).
+
+    def _get_sklearn_model(self, algorithm: str, hyperparameters: Dict,
+                           class_weight=None):
+        """Get Scikit-learn / gradient-boosting classifier instance.
+
+        class_weight: pass 'balanced' to enable inverse-frequency weighting on
+        estimators that support the constructor argument
+        (see _CLASS_WEIGHT_PARAM_ALGOS). Ignored by others.
+        """
+        cw = class_weight if algorithm in self._CLASS_WEIGHT_PARAM_ALGOS else None
         if algorithm == 'rf':
             from sklearn.ensemble import RandomForestClassifier
             return RandomForestClassifier(
                 n_estimators=hyperparameters.get('n_estimators', 100),
                 max_depth=hyperparameters.get('max_depth', None),
                 min_samples_split=hyperparameters.get('min_samples_split', 2),
+                class_weight=cw,
                 random_state=42
+            )
+        elif algorithm == 'xgb':
+            try:
+                from xgboost import XGBClassifier
+                return XGBClassifier(
+                    n_estimators=hyperparameters.get('n_estimators', 100),
+                    max_depth=hyperparameters.get('max_depth', 6) or 6,
+                    learning_rate=hyperparameters.get('learning_rate', 0.1),
+                    random_state=42,
+                    verbosity=0,
+                    eval_metric='logloss',
+                )
+            except ImportError:
+                raise ImportError("XGBoost required. Install with: pip install xgboost")
+        elif algorithm == 'lgbm':
+            try:
+                from lightgbm import LGBMClassifier
+                return LGBMClassifier(
+                    n_estimators=hyperparameters.get('n_estimators', 100),
+                    max_depth=hyperparameters.get('max_depth', -1) or -1,
+                    learning_rate=hyperparameters.get('learning_rate', 0.1),
+                    class_weight=cw,
+                    random_state=42,
+                    verbose=-1,
+                )
+            except ImportError:
+                raise ImportError("LightGBM required. Install with: pip install lightgbm")
+        elif algorithm == 'hgb':
+            from sklearn.ensemble import HistGradientBoostingClassifier
+            return HistGradientBoostingClassifier(
+                max_iter=hyperparameters.get('n_estimators', 100),
+                max_depth=hyperparameters.get('max_depth', None),
+                learning_rate=hyperparameters.get('learning_rate', 0.1),
+                random_state=42,
             )
         elif algorithm == 'gb':
             from sklearn.ensemble import GradientBoostingClassifier
             return GradientBoostingClassifier(
                 n_estimators=hyperparameters.get('n_estimators', 100),
                 learning_rate=hyperparameters.get('learning_rate', 0.1),
-                max_depth=hyperparameters.get('max_depth', 3),
+                max_depth=hyperparameters.get('max_depth', 3) or 3,
                 random_state=42
             )
         elif algorithm == 'svm':
@@ -177,14 +227,29 @@ class MLTrainer:
                 C=hyperparameters.get('C', 1.0),
                 gamma=hyperparameters.get('gamma', 'scale'),
                 probability=True,
+                class_weight=cw,
                 random_state=42
             )
-        elif algorithm == 'mlp':
+        elif algorithm in ('mlp', 'mlp_dl'):
             from sklearn.neural_network import MLPClassifier
+            # 'mlp' = classic single hidden layer; 'mlp_dl' = a deeper default
+            # network with Adam, L2 regularization and early stopping. Both are
+            # fully configurable from the UI and export to ONNX via skl2onnx.
+            default_layers = (128, 64, 32) if algorithm == 'mlp_dl' else (100,)
+            hidden = self._parse_hidden_layers(
+                hyperparameters.get('hidden_layers'), default_layers
+            )
+            early_stop = bool(hyperparameters.get('early_stopping',
+                                                  algorithm == 'mlp_dl'))
             return MLPClassifier(
-                hidden_layer_sizes=hyperparameters.get('hidden_layer_sizes', (100,)),
+                hidden_layer_sizes=hidden,
                 activation=hyperparameters.get('activation', 'relu'),
-                max_iter=hyperparameters.get('max_iter', 500),
+                solver=hyperparameters.get('solver', 'adam'),
+                alpha=hyperparameters.get('alpha', 1e-4),
+                learning_rate_init=hyperparameters.get('learning_rate_init', 1e-3),
+                max_iter=hyperparameters.get('max_iter', 500 if algorithm == 'mlp' else 800),
+                early_stopping=early_stop,
+                n_iter_no_change=hyperparameters.get('n_iter_no_change', 10),
                 random_state=42
             )
         elif algorithm == 'knn':
@@ -198,6 +263,7 @@ class MLTrainer:
             return DecisionTreeClassifier(
                 max_depth=hyperparameters.get('max_depth', None),
                 min_samples_split=hyperparameters.get('min_samples_split', 2),
+                class_weight=cw,
                 random_state=42
             )
         elif algorithm == 'nb':
@@ -208,6 +274,7 @@ class MLTrainer:
             return LogisticRegression(
                 C=hyperparameters.get('C', 1.0),
                 max_iter=hyperparameters.get('max_iter', 1000),
+                class_weight=cw,
                 random_state=42
             )
         else:
@@ -583,6 +650,127 @@ class MLTrainer:
             'model_path': model_path
         }
 
+    @staticmethod
+    def _parse_hidden_layers(value, default):
+        """Coerce a hidden-layers spec into a tuple of positive ints.
+
+        Accepts a list/tuple ([128,64]), a comma/x-separated string
+        ("128,64,32" or "128x64"), or None (→ default). Invalid/empty → default.
+        """
+        if value is None or value == '':
+            return tuple(default)
+        try:
+            if isinstance(value, (list, tuple)):
+                parts = list(value)
+            else:
+                parts = str(value).replace('x', ',').replace(' ', '').split(',')
+            layers = tuple(int(p) for p in parts if str(p).strip() != '' and int(p) > 0)
+            return layers or tuple(default)
+        except (ValueError, TypeError):
+            return tuple(default)
+
+    @staticmethod
+    def _class_distribution(y) -> Dict[str, int]:
+        """Return {class_label: count} for a label array."""
+        vals, counts = np.unique(y, return_counts=True)
+        return {str(v): int(c) for v, c in zip(vals, counts)}
+
+    @staticmethod
+    def _imbalance_ratio(dist: Dict[str, int]) -> float:
+        """Majority/minority count ratio (1.0 == perfectly balanced)."""
+        counts = [c for c in dist.values() if c > 0]
+        if not counts:
+            return 1.0
+        return float(max(counts) / max(1, min(counts)))
+
+    def _apply_imbalance_strategy(self, strategy, algorithm,
+                                  X_train, y_train):
+        """Apply a class-imbalance strategy to the TRAINING split only.
+
+        Returns (X_res, y_res, fit_kwargs, class_weight_arg, info). The test
+        split is never touched, so reported metrics stay honest.
+
+        - 'class_weight' : no resampling. Either a constructor class_weight
+          (for estimators that support it), or sample_weight at fit time, or —
+          for estimators that support neither (mlp/knn) — an automatic fallback
+          to random over-sampling (recorded in info['note']).
+        - 'smote' / 'oversample' / 'undersample' : resample via imbalanced-learn.
+        """
+        before = self._class_distribution(y_train)
+        info = {
+            'strategy': strategy,
+            'before': before,
+            'imbalance_ratio_before': round(self._imbalance_ratio(before), 3),
+            'after': before,
+            'imbalance_ratio_after': round(self._imbalance_ratio(before), 3),
+            'note': None,
+        }
+        fit_kwargs: Dict[str, Any] = {}
+        class_weight_arg = None
+
+        if not strategy or strategy == 'none':
+            return X_train, y_train, fit_kwargs, class_weight_arg, info
+
+        n_classes = len(before)
+        if n_classes < 2:
+            info['note'] = 'Only one class present — imbalance handling skipped.'
+            return X_train, y_train, fit_kwargs, class_weight_arg, info
+
+        if strategy == 'class_weight':
+            if algorithm in self._CLASS_WEIGHT_PARAM_ALGOS:
+                class_weight_arg = 'balanced'
+                info['note'] = "Applied class_weight='balanced' (no resampling)."
+                return X_train, y_train, fit_kwargs, class_weight_arg, info
+            if algorithm in self._SAMPLE_WEIGHT_ALGOS:
+                from sklearn.utils.class_weight import compute_sample_weight
+                fit_kwargs['sample_weight'] = compute_sample_weight('balanced', y_train)
+                info['note'] = 'Applied balanced sample weights at fit time (no resampling).'
+                return X_train, y_train, fit_kwargs, class_weight_arg, info
+            # mlp / knn: neither supported → fall back to random over-sampling.
+            info['note'] = (f"'{algorithm}' supports neither class weighting nor "
+                            "sample weights; fell back to random over-sampling.")
+            strategy = 'oversample'
+
+        # Resampling strategies (need imbalanced-learn).
+        try:
+            if strategy == 'smote':
+                from imblearn.over_sampling import SMOTE
+                # SMOTE needs k_neighbors < smallest class count.
+                min_count = min(before.values())
+                k = max(1, min(5, min_count - 1))
+                sampler = SMOTE(random_state=42, k_neighbors=k)
+            elif strategy == 'oversample':
+                from imblearn.over_sampling import RandomOverSampler
+                sampler = RandomOverSampler(random_state=42)
+            elif strategy == 'undersample':
+                from imblearn.under_sampling import RandomUnderSampler
+                sampler = RandomUnderSampler(random_state=42)
+            else:
+                info['note'] = f"Unknown imbalance strategy '{strategy}' — ignored."
+                return X_train, y_train, fit_kwargs, class_weight_arg, info
+        except ImportError:
+            raise ImportError(
+                "imbalanced-learn is required for SMOTE/over/under-sampling. "
+                "Install it with: pip install imbalanced-learn"
+            )
+
+        try:
+            X_res, y_res = sampler.fit_resample(X_train, y_train)
+        except Exception as e:
+            # Degenerate cases (e.g. SMOTE with a tiny minority class) shouldn't
+            # abort training — report and train on the original split.
+            info['note'] = (info.get('note') or '') + \
+                f" Resampling failed ({e}); trained on original split."
+            return X_train, y_train, fit_kwargs, class_weight_arg, info
+
+        after = self._class_distribution(y_res)
+        info['after'] = after
+        info['imbalance_ratio_after'] = round(self._imbalance_ratio(after), 3)
+        if not info['note']:
+            info['note'] = (f"Resampled training split with {strategy}: "
+                            f"{sum(before.values())} → {sum(after.values())} samples.")
+        return X_res, y_res, fit_kwargs, class_weight_arg, info
+
     def train_classification(
         self,
         feature_session_id: str,
@@ -633,14 +821,53 @@ class MLTrainer:
         X_train_scaled = scaler.fit_transform(X_train)
         X_test_scaled = scaler.transform(X_test)
 
+        # Class-imbalance handling (training split ONLY — test split untouched
+        # so metrics stay honest). strategy ∈ none|class_weight|smote|
+        # oversample|undersample. See _apply_imbalance_strategy.
+        imbalance_strategy = hyperparameters.get('imbalance_strategy', 'none')
+        X_train_fit, y_train_fit, fit_kwargs, class_weight_arg, imbalance_info = \
+            self._apply_imbalance_strategy(
+                imbalance_strategy, algorithm, X_train_scaled, y_train
+            )
+
         # Get model
-        model = self._get_sklearn_model(algorithm, hyperparameters)
+        model = self._get_sklearn_model(
+            algorithm, hyperparameters, class_weight=class_weight_arg
+        )
 
-        # Train
-        model.fit(X_train_scaled, y_train)
+        # XGBoost's sklearn API requires contiguous integer targets (0..n-1) and
+        # predicts those same integers. To keep xgb indistinguishable from the
+        # other classifiers downstream, we LabelEncode here and persist a
+        # label_inverse_map; every consumer (ME-LAB / App Builder decode block,
+        # in-process predict(), the edge inference script) maps integers back to
+        # the original labels via that map. Other classifiers keep native string
+        # labels and store no map.
+        label_encoder = None
+        label_inverse_map = None
+        label_encoder_classes = None
+        if algorithm == 'xgb':
+            from sklearn.preprocessing import LabelEncoder
+            label_encoder = LabelEncoder()
+            y_train_fit = label_encoder.fit_transform(y_train_fit)
+            label_encoder_classes = [str(c) for c in label_encoder.classes_]
+            label_inverse_map = {i: str(c) for i, c in enumerate(label_encoder.classes_)}
 
-        # Predict
+        # Train (sample_weight passed only when the strategy produced it)
+        try:
+            model.fit(X_train_fit, y_train_fit, **fit_kwargs)
+        except TypeError:
+            # Estimator doesn't accept the fit kwargs (e.g. sample_weight) —
+            # retrain without them rather than fail.
+            model.fit(X_train_fit, y_train_fit)
+            if fit_kwargs:
+                imbalance_info['note'] = (imbalance_info.get('note') or '') + \
+                    ' (estimator ignored sample_weight)'
+
+        # Predict (decode integer predictions back to original labels for xgb so
+        # all metrics below operate on the same label space as y_test).
         y_pred = model.predict(X_test_scaled)
+        if label_encoder is not None:
+            y_pred = label_encoder.inverse_transform(np.asarray(y_pred).astype(int))
 
         # Calculate metrics
         classes = np.unique(y)
@@ -649,12 +876,17 @@ class MLTrainer:
         # Basic metrics
         metrics = {
             'accuracy': float(accuracy_score(y_test, y_pred)),
+            'balanced_accuracy': float(balanced_accuracy_score(y_test, y_pred)),
             'precision': float(precision_score(y_test, y_pred, average='weighted', zero_division=0)),
             'recall': float(recall_score(y_test, y_pred, average='weighted', zero_division=0)),
             'f1': float(f1_score(y_test, y_pred, average='weighted', zero_division=0)),
-            'train_samples': len(X_train),
+            'f1_macro': float(f1_score(y_test, y_pred, average='macro', zero_division=0)),
+            'precision_macro': float(precision_score(y_test, y_pred, average='macro', zero_division=0)),
+            'recall_macro': float(recall_score(y_test, y_pred, average='macro', zero_division=0)),
+            'train_samples': len(X_train_fit),
             'test_samples': len(X_test),
-            'split_method': split_method
+            'split_method': split_method,
+            'imbalance': imbalance_info,
         }
 
         # Convert classes to list safely
@@ -760,7 +992,13 @@ class MLTrainer:
                     # Multiclass - compute macro-averaged ROC
                     # CRITICAL: Use model.classes_ for binarization to match y_proba column order
                     # model.predict_proba returns probabilities in order of model.classes_, NOT np.unique(y)
-                    model_classes = model.classes_.tolist() if hasattr(model.classes_, 'tolist') else list(model.classes_)
+                    # For xgb the model reports integer classes (0..n-1); its proba
+                    # columns align with label_encoder.classes_, so substitute the
+                    # decoded string labels to match the (string) y_test.
+                    if label_encoder is not None:
+                        model_classes = [str(c) for c in label_encoder.classes_]
+                    else:
+                        model_classes = model.classes_.tolist() if hasattr(model.classes_, 'tolist') else list(model.classes_)
 
                     # Debug: Check for class ordering mismatch
                     print(f"[ML DEBUG] class_list (from np.unique): {class_list}")
@@ -863,6 +1101,15 @@ class MLTrainer:
         _feat_session = _feature_sessions.get(feature_session_id, {})
         _feat_names = _feat_session.get('feature_names', [])
 
+        _classes_list = classes.tolist() if hasattr(classes, 'tolist') else list(classes)
+        # Label-decode metadata (only populated for integer-predicting models
+        # like xgb). Consumers decode via label_inverse_map; absent → the model
+        # already predicts original labels.
+        _label_meta = {}
+        if label_inverse_map is not None:
+            _label_meta['label_inverse_map'] = label_inverse_map
+            _label_meta['label_encoder_classes'] = label_encoder_classes
+
         with open(model_path, 'wb') as f:
             pickle.dump({
                 'model': model,
@@ -870,9 +1117,10 @@ class MLTrainer:
                 'algorithm': algorithm,
                 'mode': 'classification',
                 'hyperparameters': hyperparameters,
-                'classes': classes.tolist() if hasattr(classes, 'tolist') else list(classes),
+                'classes': _classes_list,
                 'feature_session_id': feature_session_id,
                 'feature_names': _feat_names,
+                **_label_meta,
             }, f)
 
         # Store in session
@@ -884,8 +1132,9 @@ class MLTrainer:
             'metrics': metrics,
             'model_path': model_path,
             'hyperparameters': hyperparameters,
-            'classes': classes.tolist() if hasattr(classes, 'tolist') else list(classes),
-            'created_at': datetime.utcnow().isoformat()
+            'classes': _classes_list,
+            'created_at': datetime.utcnow().isoformat(),
+            **_label_meta,
         }
 
         return {
@@ -1236,6 +1485,14 @@ class MLTrainer:
             }
         else:
             predictions = model.predict(X_scaled)
+            # Decode integer predictions to original labels when the model was
+            # trained with a label encoder (xgb). No-op for native-label models.
+            inv_map = session.get('label_inverse_map')
+            if inv_map:
+                inv_map = {int(k): str(v) for k, v in inv_map.items()}
+                predictions = np.array(
+                    [inv_map.get(int(p), p) for p in np.asarray(predictions)]
+                )
             result = {
                 'predictions': predictions.tolist(),
                 'total_samples': len(predictions)
@@ -1460,9 +1717,13 @@ class MLTrainer:
         }
         classification_names = {
             'rf': 'Random Forest',
+            'xgb': 'XGBoost',
+            'lgbm': 'LightGBM',
+            'hgb': 'Histogram Gradient Boosting',
             'gb': 'Gradient Boosting',
             'svm': 'Support Vector Machine',
             'mlp': 'Multi-Layer Perceptron',
+            'mlp_dl': 'Deep Neural Network (MLP)',
             'knn': 'K-Nearest Neighbors',
             'dt': 'Decision Tree',
             'nb': 'Naive Bayes',
@@ -1495,7 +1756,10 @@ class MLTrainer:
         elif mode == 'anomaly':
             metric_keys = ['accuracy', 'precision', 'recall', 'f1', 'roc_auc']
         else:
-            metric_keys = ['accuracy', 'precision', 'recall', 'f1', 'roc_auc']
+            # Classification: include balanced accuracy + macro-F1 so imbalanced
+            # performance is visible alongside the (optimistic) weighted scores.
+            metric_keys = ['accuracy', 'balanced_accuracy', 'precision', 'recall',
+                           'f1', 'f1_macro', 'roc_auc']
 
         headers = ['Algorithm'] + [k.replace('_', ' ').title() for k in metric_keys]
         rows = []
